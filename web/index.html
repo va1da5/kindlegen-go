@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kindlegen-go: dictionary builder demo</title>
+<style>
+  :root { --line: #d0d4da; --muted: #5b6470; --accent: #1f5fbf; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; color: #1d2228; background: #f6f7f9; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  p.lead { margin: 0 0 20px; color: var(--muted); }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  label small { font-weight: 400; color: var(--muted); }
+  input { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  input:focus, .editor:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .entry { border: 1px solid var(--line); border-radius: 6px; padding: 12px; margin-bottom: 12px; }
+  .entry-head { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 12px; align-items: end; margin-bottom: 8px; }
+  .toolbar { display: flex; gap: 4px; margin-bottom: 4px; }
+  .toolbar button { min-width: 32px; padding: 3px 8px; }
+  .editor { min-height: 70px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .editor:empty::before { content: attr(data-placeholder); color: var(--muted); }
+  button { font: inherit; padding: 7px 14px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover { background: #eef1f5; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #184c99; }
+  button:disabled { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #status { margin-top: 10px; white-space: pre-wrap; font-size: 14px; }
+  #status.error { color: #b3261e; }
+  #status.ok { color: #1e7b34; }
+  @media (max-width: 640px) { .grid, .entry-head { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kindle dictionary builder</h1>
+  <p class="lead">Demo of kindlegen-go compiled to WebAssembly. The <code>.mobi</code> is built in your browser; nothing is uploaded.</p>
+
+  <section>
+    <h2>Book details (OPF)</h2>
+    <div class="grid">
+      <div><label for="title">Title</label><input id="title" value="My Dictionary"></div>
+      <div><label for="author">Author</label><input id="author" value="Me"></div>
+      <div><label for="inLang">Headword language <small>(DictionaryInLanguage, e.g. en, lt, de)</small></label><input id="inLang" value="en"></div>
+      <div><label for="outLang">Definition language <small>(DictionaryOutLanguage)</small></label><input id="outLang" value="en"></div>
+      <div><label for="uid">Identifier</label><input id="uid" value="my-dictionary-001"></div>
+      <div><label for="filename">Output file name</label><input id="filename" value="my-dictionary.mobi"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Entries</h2>
+    <div id="entries"></div>
+    <button id="add">+ Add entry</button>
+  </section>
+
+  <section>
+    <div class="actions">
+      <button id="build" class="primary" disabled>Loading WebAssembly…</button>
+      <button id="reset">Clear saved work</button>
+    </div>
+    <div id="status" role="status"></div>
+  </section>
+</main>
+
+<template id="entry-tpl">
+  <div class="entry">
+    <div class="entry-head">
+      <div><label>Headword</label><input class="orth" placeholder="e.g. house"></div>
+      <div><label>Inflected forms <small>(comma-separated, optional)</small></label><input class="infl" placeholder="e.g. houses, housing"></div>
+      <button class="remove" title="Remove entry" aria-label="Remove entry">✕</button>
+    </div>
+    <label>Meaning</label>
+    <div class="toolbar">
+      <button data-cmd="bold" title="Bold"><b>B</b></button>
+      <button data-cmd="italic" title="Italic"><i>I</i></button>
+      <button data-cmd="underline" title="Underline"><u>U</u></button>
+      <button data-cmd="insertUnorderedList" title="Bulleted list">• List</button>
+      <button data-cmd="insertOrderedList" title="Numbered list">1. List</button>
+    </div>
+    <div class="editor" contenteditable="true" data-placeholder="Definition, examples…"></div>
+  </div>
+</template>
+
+<script src="wasm_exec.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const META = ["title", "author", "inLang", "outLang", "uid", "filename"];
+const STORE = "kindlegen-demo";
+
+// ---- entries UI
+function addEntry(e = { orth: "", infl: "", html: "" }) {
+  const node = $("entry-tpl").content.firstElementChild.cloneNode(true);
+  node.querySelector(".orth").value = e.orth;
+  node.querySelector(".infl").value = e.infl;
+  node.querySelector(".editor").innerHTML = e.html;
+  node.querySelector(".remove").onclick = () => { node.remove(); save(); };
+  node.querySelectorAll("[data-cmd]").forEach((b) => {
+    b.onmousedown = (ev) => ev.preventDefault(); // keep the editor selection
+    b.onclick = () => { document.execCommand("styleWithCSS", false, false); document.execCommand(b.dataset.cmd); save(); };
+  });
+  $("entries").append(node);
+  return node;
+}
+
+function readEntries() {
+  return [...document.querySelectorAll(".entry")].map((n) => ({
+    orth: n.querySelector(".orth").value.trim(),
+    infl: n.querySelector(".infl").value,
+    html: n.querySelector(".editor").innerHTML,
+  }));
+}
+
+// ---- persistence (localStorage)
+function save() {
+  const meta = Object.fromEntries(META.map((k) => [k, $(k).value]));
+  localStorage.setItem(STORE, JSON.stringify({ meta, entries: readEntries() }));
+}
+function load() {
+  const s = JSON.parse(localStorage.getItem(STORE) || "null");
+  if (s) META.forEach((k) => { if (s.meta[k] != null) $(k).value = s.meta[k]; });
+  const list = s?.entries?.length ? s.entries : [
+    { orth: "house", infl: "houses", html: "<i>noun</i> A building for people to live in." },
+    { orth: "run", infl: "runs, ran, running", html: "<i>verb</i><ol><li>To move fast on foot.</li><li>To manage: <b>run a shop</b>.</li></ol>" },
+  ];
+  list.forEach(addEntry);
+}
+
+// ---- source generation
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// Rich text → small XHTML subset (kindlegen drops CSS, so formatting must be tags).
+const TAGS = { B: "b", STRONG: "b", I: "i", EM: "i", U: "u", P: "p", DIV: "div", UL: "ul", OL: "ol", LI: "li", SUP: "sup", SUB: "sub" };
+function toXhtml(node) {
+  let out = "";
+  for (const c of node.childNodes) {
+    if (c.nodeType === Node.TEXT_NODE) out += esc(c.data);
+    else if (c.nodeName === "BR") out += "<br/>";
+    else if (c.nodeType === Node.ELEMENT_NODE) {
+      const t = TAGS[c.nodeName];
+      out += t ? `<${t}>${toXhtml(c)}</${t}>` : toXhtml(c); // unknown tags: keep the text only
+    }
+  }
+  return out;
+}
+function richToXhtml(html) {
+  const div = document.createElement("div");
+  div.innerHTML = html;
+  return toXhtml(div);
+}
+
+function buildSources(meta, entries) {
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package unique-identifier="uid" version="2.0" xmlns="http://www.idpf.org/2007/opf">
+<metadata>
+<dc-metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:Identifier id="uid">${esc(meta.uid || "dictionary")}</dc:Identifier>
+<dc:Title>${esc(meta.title || "Dictionary")}</dc:Title>
+<dc:Language>${esc(meta.inLang)}</dc:Language>
+${meta.author ? `<dc:Creator>${esc(meta.author)}</dc:Creator>` : ""}
+</dc-metadata>
+<x-metadata>
+<DictionaryInLanguage>${esc(meta.inLang)}</DictionaryInLanguage>
+<DictionaryOutLanguage>${esc(meta.outLang)}</DictionaryOutLanguage>
+<DefaultLookupIndex>default</DefaultLookupIndex>
+</x-metadata>
+</metadata>
+<manifest><item id="content" href="content.html" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="content"/></spine>
+</package>
+`;
+  const body = entries.map((e) => {
+    const forms = e.infl.split(",").map((s) => s.trim()).filter((s) => s && s !== e.orth);
+    const infl = forms.length ? `<idx:infl>${forms.map((f) => `<idx:iform value="${esc(f)}"/>`).join("")}</idx:infl>` : "";
+    return `<idx:entry name="default" scriptable="yes"><idx:orth value="${esc(e.orth)}"><b>${esc(e.orth)}</b>${infl}</idx:orth> <div>${e.xhtml}</div></idx:entry>\n<hr/>`;
+  }).join("\n");
+  const ns = "https://kindlegen.s3.amazonaws.com/AmazonKindlePublishingGuidelines.pdf";
+  const html = `<html xmlns:idx="${ns}" xmlns:mbp="${ns}">
+<head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"/></head>
+<body>
+<mbp:frameset>
+${body}
+</mbp:frameset>
+</body>
+</html>
+`;
+  return { "dict.opf": opf, "content.html": html };
+}
+
+// ---- build + download
+function setStatus(msg, cls = "") { $("status").textContent = msg; $("status").className = cls; }
+
+function build() {
+  const meta = Object.fromEntries(META.map((k) => [k, $(k).value.trim()]));
+  const entries = readEntries().filter((e) => e.orth).map((e) => ({ ...e, xhtml: richToXhtml(e.html) }));
+  if (!entries.length) return setStatus("Add at least one entry with a headword.", "error");
+  if (!meta.inLang || !meta.outLang) return setStatus("Both languages are required for lookup to work.", "error");
+
+  const enc = new TextEncoder();
+  const files = Object.fromEntries(Object.entries(buildSources(meta, entries)).map(([k, v]) => [k, enc.encode(v)]));
+  const r = globalThis.kindlegenBuild(files, "dict.opf");
+  const warn = r.warnings.length ? "\nWarnings:\n" + r.warnings.join("\n") : "";
+  if (r.error) return setStatus("Build failed: " + r.error + warn, "error");
+
+  let name = meta.filename || "dictionary.mobi";
+  if (!name.toLowerCase().endsWith(".mobi")) name += ".mobi";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([r.mobi], { type: "application/x-mobipocket-ebook" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  setStatus(`Built ${name}: ${entries.length} entries, ${r.mobi.length.toLocaleString()} bytes.${warn}`, r.warnings.length ? "" : "ok");
+}
+
+// ---- start
+load();
+$("add").onclick = () => addEntry().querySelector(".orth").focus();
+$("build").onclick = build;
+$("reset").onclick = () => { if (confirm("Delete all entries and saved work?")) { localStorage.removeItem(STORE); location.reload(); } };
+document.addEventListener("input", save);
+
+const go = new Go();
+WebAssembly.instantiateStreaming(fetch("kindlegen.wasm"), go.importObject)
+  .then(({ instance }) => {
+    go.run(instance);
+    $("build").disabled = false;
+    $("build").textContent = "Build & download .mobi";
+  })
+  .catch((err) => {
+    $("build").textContent = "WebAssembly failed to load";
+    setStatus("Could not load kindlegen.wasm (" + err.message + "). Run web/build.sh and serve this folder over HTTP.", "error");
+  });
+</script>
+</body>
+</html>

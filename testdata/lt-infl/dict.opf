@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package unique-identifier="uid" version="2.0" xmlns="http://www.idpf.org/2007/opf">
+<metadata>
+<dc-metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:Identifier id="uid">testdict001</dc:Identifier>
+<dc:Title>Test Dictionary</dc:Title>
+<dc:Language>lt</dc:Language>
+<dc:Creator>Tester</dc:Creator>
+</dc-metadata>
+<x-metadata>
+<DictionaryInLanguage>lt</DictionaryInLanguage>
+<DictionaryOutLanguage>lt</DictionaryOutLanguage>
+<DefaultLookupIndex>default</DefaultLookupIndex>
+</x-metadata>
+</metadata>
+<manifest>
+<item id="c0" href="content.html" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="c0"/></spine>
+</package>
